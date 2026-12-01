@@ -11,3 +11,4 @@ anyio==4.9.0
 tzdata==2026.6
 PyJWT==2.15.1
 python-multipart==0.0.34
+dash[fastapi]==4.5.2

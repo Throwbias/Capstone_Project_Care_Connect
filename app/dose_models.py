@@ -31,6 +31,8 @@ class AdherenceAlert(Identity, Base):
     streak_started_on: Mapped[date]
     streak_through_on: Mapped[date]
     threshold_percent: Mapped[int]
+    acknowledged_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    acknowledged_by: Mapped[UUID | None]
     __table_args__ = (
         UniqueConstraint('patient_id', 'streak_started_on', name='uq_adherence_alert_streak'),
         CheckConstraint('streak_through_on >= streak_started_on', name='ck_adherence_alert_dates'),

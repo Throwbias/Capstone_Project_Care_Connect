@@ -6,12 +6,15 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from .auth import router as auth_router
 from .care_plans import router as care_plan_router
+from .dashboard import register_dashboard
 from .database import get_session
 from .medications import router as medication_router
 from .models import Patient
+from .provider_inputs import router as provider_inputs_router
+from .risk import router as risk_router
 from .schemas import PatientCreate, PatientUpdate, PatientRead
 
-app = FastAPI(title='CareConnect', version='0.2.0', description='Local synthetic-data prototype. Care-plan creation uses JWT and current patient assignment checks. Bind to loopback only.')
+app = FastAPI(title='CareConnect', version='0.3.0', description='Local synthetic-data prototype. Protected provider workflows use JWT and current patient assignment checks. Bind to loopback only.')
 router = APIRouter(prefix='/api/v1/patients', tags=['Patients'])
 
 @app.middleware('http')
@@ -67,3 +70,6 @@ app.include_router(router)
 app.include_router(auth_router)
 app.include_router(care_plan_router)
 app.include_router(medication_router)
+app.include_router(provider_inputs_router)
+app.include_router(risk_router)
+register_dashboard(app)
