@@ -1,15 +1,7 @@
-from fastapi.testclient import TestClient
-from app.database import get_session
-from app.main import app
 from app.models import Patient
 import pytest
 
 DATA=dict(record_number='P001',first_name='Test',last_name='Person',date_of_birth='1980-01-01',email='test@example.org')
-@pytest.fixture
-def client(session):
-    app.dependency_overrides[get_session]=lambda: session
-    with TestClient(app) as client: yield client
-    app.dependency_overrides.clear()
 
 def test_crud_and_soft_delete(client,session):
     r=client.post('/api/v1/patients',json=DATA); assert r.status_code==201

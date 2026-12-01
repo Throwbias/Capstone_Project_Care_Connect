@@ -1,7 +1,7 @@
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from uuid import UUID, uuid4
-from sqlalchemy import CheckConstraint, ForeignKey, ForeignKeyConstraint, String, Date, DateTime, Numeric, UniqueConstraint, Uuid
+from sqlalchemy import CheckConstraint, ForeignKey, ForeignKeyConstraint, Index, String, Date, DateTime, Numeric, UniqueConstraint, Uuid
 from sqlalchemy.orm import Mapped, mapped_column, relationship, validates
 from sqlalchemy.types import TypeDecorator
 from .database import Base
@@ -113,4 +113,54 @@ class Medication(Identity, Base):
         CheckConstraint('dose_amount > 0', name='ck_medication_dose'),
         CheckConstraint('ends_on IS NULL OR ends_on >= starts_on', name='ck_medication_dates'),
         *[CheckConstraint(f'length(trim({field})) BETWEEN 1 AND {size}', name=f'ck_medication_{field}') for field,size in [('name',200),('dose_unit',24),('route',24),('frequency',100)]]
+    )
+
+
+class AppUser(Identity, Base):
+    __tablename__ = 'app_user'
+    role: Mapped[str] = mapped_column(String(32))
+    is_active: Mapped[bool] = mapped_column(default=False)
+
+
+class ProviderAssignment(Identity, Base):
+    __tablename__ = 'provider_assignment'
+    provider_id: Mapped[UUID] = mapped_column(ForeignKey('app_user.id', ondelete='RESTRICT'))
+    patient_id: Mapped[UUID] = mapped_column(ForeignKey('patient.id', ondelete='RESTRICT'))
+    starts_at: Mapped[datetime] = mapped_column(UTCDateTime())
+    ends_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    revoked_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    __table_args__ = (
+        CheckConstraint(
+            'ends_at IS NULL OR ends_at > starts_at',
+            name='ck_provider_assignment_period',
+        ),
+        Index('ix_provider_assignment_provider_patient', 'provider_id', 'patient_id'),
+    )
+
+
+class AuditEvent(Identity, Base):
+    __tablename__ = 'audit_event'
+    # Snapshot IDs preserve the event independently of the current records.
+    actor_id: Mapped[UUID] = mapped_column(Uuid)
+    patient_id: Mapped[UUID] = mapped_column(Uuid)
+    action: Mapped[str] = mapped_column(String(64))
+    result: Mapped[str] = mapped_column(String(16))
+    reason: Mapped[str | None] = mapped_column(String(64))
+    request_id: Mapped[UUID] = mapped_column(Uuid)
+    __table_args__ = (UniqueConstraint('request_id', name='uq_audit_event_request_id'),)
+
+
+class PrototypeCredential(Base):
+    __tablename__ = 'prototype_credential'
+    user_id: Mapped[UUID] = mapped_column(
+        ForeignKey('app_user.id', ondelete='RESTRICT'), primary_key=True
+    )
+    username: Mapped[str] = mapped_column(String(100))
+    password_salt: Mapped[bytes] = mapped_column()
+    password_digest: Mapped[bytes] = mapped_column()
+    __table_args__ = (
+        UniqueConstraint('username', name='uq_prototype_credential_username'),
+        CheckConstraint('length(trim(username)) BETWEEN 1 AND 100', name='ck_prototype_credential_username'),
+        CheckConstraint('length(password_salt) = 16', name='ck_prototype_credential_salt'),
+        CheckConstraint('length(password_digest) = 32', name='ck_prototype_credential_digest'),
     )

@@ -4,11 +4,14 @@ from fastapi import FastAPI, APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
+from .auth import router as auth_router
+from .care_plans import router as care_plan_router
 from .database import get_session
+from .medications import router as medication_router
 from .models import Patient
 from .schemas import PatientCreate, PatientUpdate, PatientRead
 
-app = FastAPI(title='CareConnect Sprint 1', version='0.1.0', description='Local synthetic-data prototype. Authentication and assignment authorization are deferred. Bind to loopback only.')
+app = FastAPI(title='CareConnect', version='0.2.0', description='Local synthetic-data prototype. Care-plan creation uses JWT and current patient assignment checks. Bind to loopback only.')
 router = APIRouter(prefix='/api/v1/patients', tags=['Patients'])
 
 @app.middleware('http')
@@ -61,3 +64,6 @@ def delete_patient(patient_id: UUID, session: Session = Depends(get_session)):
     return Response(status_code=204)
 
 app.include_router(router)
+app.include_router(auth_router)
+app.include_router(care_plan_router)
+app.include_router(medication_router)

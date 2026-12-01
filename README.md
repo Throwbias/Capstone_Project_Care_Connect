@@ -1,4 +1,4 @@
-# CareConnect Sprint 1
+# CareConnect
 
 Academic prototype for CSC5324, Aaron Tobias. Fictional records only.
 
@@ -36,6 +36,45 @@ The default SQLite database is `careconnect.db`. Override `DATABASE_URL` in your
 
 Invalid payloads return 422; duplicate record numbers return 409. PATCH can clear email/phone with null, but cannot clear required fields or change the record number. DELETE sets inactive_at and status, preserves related data, and hides the record from API reads. Setting status inactive alone represents account suspension and does not delete the record. No restore endpoint exists in Sprint 1.
 
+## Sprint 2 API
+
+The Sprint 2 routes use a bearer JWT and check an active provider account and current assignment before loading patient data. Authorized reads and writes carry an `X-Request-ID` that identifies their audit record. The synthetic password grant is disabled until explicitly enabled.
+
+| Method | Path | Behavior |
+| --- | --- | --- |
+| POST | /api/v1/auth/token | Issue a 15-minute synthetic prototype bearer token |
+| POST | /api/v1/patients/{patient_id}/care-plans | Create a draft for the assigned patient |
+| GET | /api/v1/patients/{patient_id}/care-plans | List plan history with bounded `limit` and `offset` |
+| GET | /api/v1/patients/{patient_id}/care-plans/{plan_id} | Read a plan or historical version |
+| PATCH | /api/v1/patients/{patient_id}/care-plans/{plan_id} | Edit a draft or create a linked draft from a published version |
+| PUT | /api/v1/patients/{patient_id}/care-plans/{plan_id}/activation | Activate a draft and archive the previous active plan in one transaction |
+| DELETE | /api/v1/patients/{patient_id}/care-plans/{plan_id} | Archive a plan and retain its history |
+| POST | /api/v1/patients/{patient_id}/medications/{medication_id}/doses | Schedule a dose using an offset-aware `scheduled_at` |
+| PUT | /api/v1/patients/{patient_id}/doses/{dose_id}/status | Record `taken`, `delayed`, or `missed` after the scheduled time |
+| GET | /api/v1/patients/{patient_id}/doses | Read patient dose history for an inclusive Chicago date range |
+| GET | /api/v1/patients/{patient_id}/adherence | Get the due-dose score, counts, threshold, and overlapping alerts for the date range |
+| POST | /api/v1/patients/{patient_id}/adherence/evaluations | Accept a background evaluation of completed Chicago calendar days |
+
+Care-plan creation takes `title` and `starts_on`. Optional `ends_on` and `review_on` must be on or after `starts_on`. Patient identity comes from the URL and provider identity from the token. Activation is retryable with the same active plan ID. The database enforces one active plan per patient. If legacy data already has several active plans for a patient, resolve those records before upgrading to revision `2fe9be702d14`.
+
+For dose history and adherence, supply `start_date` and `end_date` as `YYYY-MM-DD`. Adherence counts due doses marked taken or delayed divided by all due scheduled doses in the window. Unlogged due doses stay in the denominator, and zero due doses return a null score. Repeating the same dose status is idempotent. A different status for that dose returns `409`.
+
+Background evaluation follows a committed log or an explicit evaluation request. It creates a persisted alert once seven consecutive completed Chicago days each have scheduled doses and a score strictly below the configured threshold. A day without scheduled doses or one at or above the threshold breaks the streak. Re-evaluating an existing streak does not create another alert. Use the summary to verify alert persistence after a `202` evaluation response.
+
+### Synthetic sign-in configuration
+
+Set these values in the API process environment. Keep signing keys and temporary passwords outside Git.
+
+| Setting | Value |
+| --- | --- |
+| `CARECONNECT_ENABLE_PROTOTYPE_PASSWORD_GRANT` | Set to `1` for the local synthetic demo |
+| `CARECONNECT_JWT_SECRET` | Randomly generated HS256 key of at least 32 bytes |
+| `CARECONNECT_JWT_ISSUER` | Issuer for the `iss` claim |
+| `CARECONNECT_JWT_AUDIENCE` | Audience for the `aud` claim |
+| `CARECONNECT_ADHERENCE_THRESHOLD` | Integer percentage from 0 to 100, default 80 |
+
+Send form fields `grant_type=password`, `username`, and `password` to the token endpoint. On a disposable database, provision a fictional `AppUser` with role `provider` and `is_active=True`, then create a `PrototypeCredential` for that user with the salt and digest returned by `app.auth.hash_password`. Add a `ProviderAssignment` for the fictional patient with a UTC `starts_at` and optional `ends_at`. The integration tests show exact provisioning, including a synthetic medication and scheduled doses. Run `python -m pytest -q tests/test_auth.py tests/test_care_plan_lifecycle.py tests/test_medications.py` for a reproducible smoke check. [Implementation references](docs/sprint-2-implementation-references.md)
+
 ## Verification
 
 ```bash
@@ -43,19 +82,21 @@ pytest -q
 alembic check
 ```
 
-Tests use isolated temporary SQLite files. Model tests cover all four models, database constraints, relationships, UTC handling, and cross-patient medication rejection. API tests cover CRUD, validation, conflict responses, soft deletion, and OpenAPI. Migration tests upgrade a fresh database, check metadata drift, downgrade, and upgrade again. CI runs the same suite on Python 3.12; remote CI status is not yet verified.
+Tests use isolated temporary SQLite files. Tests cover the Sprint 1 models and patient API, synthetic authentication, assignment boundaries, care-plan version retention, dose history, adherence, and alerts. Migration tests upgrade a fresh database, check metadata drift, downgrade, and upgrade again. CI runs the same suite on Python 3.12; remote CI status is not yet verified.
 
 ## Repository workflow
 
-Use `main` for reviewed stable code, `feature/sprint-1-core-data` for this increment, and future `feature/<short-description>` branches with pull requests. The architecture document specifies GitHub but contains no explicit branch naming policy; this convention is newly recorded here. Clone the repository with:
+Use `main` for reviewed stable code and `feature/sprint-2-care-plans` for this Sprint 2 increment. The architecture document specifies GitHub but contains no explicit branch naming policy; this convention is newly recorded here. Clone the repository with:
 
 ```bash
 git clone https://github.com/Throwbias/Capstone_Project_Care_Connect.git
 cd Capstone_Project_Care_Connect
 ```
 
-Run the setup commands above from that directory. Submit the repository URL after verifying the Sprint 1 files on main.
+Run the setup commands above from that directory. The Sprint 2 submission uses the verified GitHub branch or commit URL together with the authored report.
 
 ## Scope and limitations
 
-Sprint 1 has Patient, VitalSigns, CarePlan, and Medication models. Only patient records have HTTP endpoints. See docs/design-deviations.md for changes from the October 19 design. Authentication, assignment authorization, audit events, Dash UI, plan publishing/versioning, dosing/adherence, alerts, and clinical bounds are deferred. No production security or HIPAA compliance claim is made. Routes are unauthenticated: bind to loopback and use synthetic data only. PostgreSQL remains the target; live PostgreSQL execution is not verified in this sprint.
+Sprint 1 established the four core models and the local unauthenticated patient API. Sprint 2 adds synthetic token issuance, assignment-scoped care-plan versions, dose status history, adherence, and persisted alerts. The Dash UI, risk engine, and production identity flow are later work. The background evaluator runs in the API process.
+
+Bind the prototype to loopback and use synthetic data only. PostgreSQL remains the target and needs deployment and concurrency verification. See [the Sprint 1 design notes](docs/design-deviations.md) for the baseline differences from the October 19 design.
