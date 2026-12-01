@@ -1,7 +1,9 @@
 import json
 from datetime import UTC, date, datetime, timedelta
+from uuid import UUID
 
 import pytest
+from sqlalchemy import select
 
 from app.auth import hash_password
 from app.dose_models import AdherenceAlert, MedicationDose
@@ -96,8 +98,8 @@ def _sign_in(client, credentials=CREDENTIALS, headers=None):
     return client.post(f'{DASH}/sign-in', data=credentials, headers=headers, follow_redirects=False)
 
 
-def _api_headers(client):
-    response = client.post('/api/v1/auth/token', data={'grant_type': 'password', **CREDENTIALS})
+def _api_headers(client, credentials=CREDENTIALS):
+    response = client.post('/api/v1/auth/token', data={'grant_type': 'password', **credentials})
     assert response.status_code == 200
     token = response.json()['access_token']
     return {'Authorization': f'Bearer {token}'}
@@ -212,3 +214,34 @@ def test_dashboard_clears_the_cohort_when_provider_access_is_revoked(
     assert revoked['risk-patient'] == {'options': [], 'value': None}
     assert 'Provider access is unavailable' in revoked['risk-status']['children']
     assert 'DASH-1' not in json.dumps(revoked)
+
+
+def test_dashboard_removes_a_revoked_assignment_on_refresh(client, session, dashboard_cohort):
+    patient_id, _, _ = dashboard_cohort
+    assignment_id = session.scalar(select(ProviderAssignment.id).where(ProviderAssignment.patient_id == UUID(patient_id)))
+    admin = AppUser(role='admin', is_active=True)
+    session.add(admin)
+    session.flush()
+    credentials = {'username': 'synthetic-dashboard-admin', 'password': CREDENTIALS['password']}
+    salt, digest = hash_password(credentials['password'])
+    session.add(PrototypeCredential(
+        user_id=admin.id, username=credentials['username'], password_salt=salt, password_digest=digest,
+    ))
+    session.commit()
+
+    assert _sign_in(client).status_code == 303
+    initial = _refresh(client, selected=patient_id)
+    assert initial['risk-patient']['value'] == patient_id
+    assert 'DASH-1' in json.dumps(initial['risk-cohort']['children'])
+
+    response = client.put(
+        f'/api/v1/patients/{patient_id}/provider-assignments/{assignment_id}/revocation',
+        headers=_api_headers(client, credentials),
+    )
+    assert response.status_code == 200
+
+    refreshed = _refresh(client, tick=1, selected=patient_id)
+    assert refreshed['risk-patient'] == {'options': [], 'value': None}
+    assert refreshed['risk-status']['children'].startswith('Updated ')
+    assert 'DASH-1' not in json.dumps(refreshed['risk-cohort']['children'])
+    assert 'Adherence below 80%' not in json.dumps(refreshed['risk-alerts']['children'])

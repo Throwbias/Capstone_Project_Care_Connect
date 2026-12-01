@@ -1,4 +1,3 @@
-import logging
 from collections import defaultdict
 from collections.abc import Callable
 from datetime import UTC, date, datetime, time, timedelta
@@ -7,24 +6,21 @@ from fractions import Fraction
 from os import getenv
 from statistics import mean
 from typing import Annotated, Literal
-from uuid import UUID, uuid4
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel
 from sqlalchemy import case, func, select
-from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from .auth import authenticated_actor_id
 from .database import get_session
 from .dose_models import AdherenceAlert, MedicationDose
 from .medications import AlertRead, CHICAGO, COUNTED_STATUSES, adherence_threshold
-from .models import AppUser, Medication, Patient, ProviderAssignment, VitalSigns
-from .provider_access import get_decision_clock
-from .risk_models import CohortReadAudit
+from .models import Medication, Patient, VitalSigns
+from .provider_access import cohort_request, get_decision_clock
 
 router = APIRouter(prefix='/api/v1/providers', tags=['Provider risk'])
-logger = logging.getLogger(__name__)
 
 RiskTier = Literal['low', 'moderate', 'high', 'insufficient_data']
 TIERS = ('low', 'moderate', 'high', 'insufficient_data')
@@ -130,7 +126,7 @@ def _patient_risk(
 
 def _build_snapshot(
     session: Session,
-    assignments: list[ProviderAssignment],
+    eligible_ids: set[UUID],
     as_of: datetime,
     change_threshold: Decimal,
     dose_threshold: int,
@@ -140,10 +136,6 @@ def _build_snapshot(
     previous_start = recent_start - timedelta(days=LOOKBACK_DAYS)
     recent_utc = _midnight_utc(recent_start)
     previous_utc = _midnight_utc(previous_start)
-    eligible_ids = {
-        assignment.patient_id for assignment in assignments
-        if assignment.starts_at <= as_of and (assignment.ends_at is None or as_of < assignment.ends_at)
-    }
     counts = dict.fromkeys(TIERS, 0)
     snapshot = CohortRisk(
         as_of=as_of,
@@ -225,36 +217,8 @@ def read_cohort_risk(
     change_threshold: Annotated[Decimal, Depends(vital_change_threshold)],
     dose_threshold: Annotated[int, Depends(adherence_threshold)],
 ):
-    request_id = uuid4()
-    trace = {'X-Request-ID': str(request_id)}
-    response.headers.update(trace)
-    try:
-        if session.get_bind().dialect.name == 'sqlite':
-            session.connection().exec_driver_sql('BEGIN IMMEDIATE')
-        actor = session.scalar(select(AppUser).where(AppUser.id == actor_id).with_for_update())
-        if actor is None or not actor.is_active or actor.role != 'provider':
-            session.add(CohortReadAudit(
-                actor_id=actor_id, request_id=request_id, created_at=clock(),
-                action='provider.risk.read', result='denied', reason='role_not_allowed',
-            ))
-            session.commit()
-            raise HTTPException(403, 'Provider cohort access is not permitted', headers=trace)
-
-        assignments = session.scalars(
-            select(ProviderAssignment)
-            .where(ProviderAssignment.provider_id == actor_id, ProviderAssignment.revoked_at.is_(None))
-            .order_by(ProviderAssignment.id)
-            .with_for_update()
-        ).all()
-        as_of = clock()
-        snapshot = _build_snapshot(session, assignments, as_of, change_threshold, dose_threshold)
-        session.add(CohortReadAudit(
-            actor_id=actor_id, request_id=request_id, created_at=as_of,
-            action='provider.risk.read', result='read',
-        ))
-        session.commit()
-        return snapshot
-    except SQLAlchemyError:
-        session.rollback()
-        logger.error('Provider cohort transaction failed for request %s', request_id)
-        raise HTTPException(500, 'Provider cohort could not be loaded', headers=trace) from None
+    with cohort_request(
+        session, actor_id, clock, response,
+        action='provider.risk.read', operation='Provider cohort access',
+    ) as (as_of, patient_ids):
+        return _build_snapshot(session, patient_ids or set(), as_of, change_threshold, dose_threshold)

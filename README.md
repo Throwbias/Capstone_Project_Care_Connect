@@ -16,7 +16,7 @@ uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
 
 Windows PowerShell: activate with `.venv\Scripts\Activate.ps1` instead.
 Open http://127.0.0.1:8000/docs for interactive OpenAPI documentation.
-The database starts empty. Create a fictional patient in `/docs` using:
+The database starts empty. Use the synthetic sign-in setup below to provision an active admin and authorize `/docs` with that account. The admin can register a fictional patient with this example body.
 
 ```json
 {"record_number":"DEMO001","first_name":"Alex","last_name":"Example","date_of_birth":"1980-01-01","email":"alex@example.org"}
@@ -24,17 +24,25 @@ The database starts empty. Create a fictional patient in `/docs` using:
 
 The default SQLite database is `careconnect.db`. Override `DATABASE_URL` in your shell if needed; `.env` is an example only and is not automatically loaded. Database creation uses Alembic, not application startup.
 
-## Patient API
+## Patient registry and assignment administration
+
+An authenticated, assigned provider can read current patients and update only `email` and `phone`. An admin can register, read, edit, and archive patient records and manage provider assignments. Clinical, risk, and dashboard routes continue to require active providers with current assignments. Provider lists are scoped before pagination.
 
 | Method | Path | Result |
 | --- | --- | --- |
-| POST | /api/v1/patients | 201 created; unique record number |
-| GET | /api/v1/patients | 200 list; limit 1–100, offset >= 0 |
-| GET | /api/v1/patients/{patient_id} | 200 or 404 |
-| PATCH | /api/v1/patients/{patient_id} | 200; supplied fields only |
-| DELETE | /api/v1/patients/{patient_id} | 204; soft delete |
+| POST | /api/v1/patients | Admin registers a record |
+| GET | /api/v1/patients | Admin registry or the provider's assigned patients, with limit 1–100 and offset ≥ 0 |
+| GET | /api/v1/patients/{patient_id} | Admin or current assigned provider reads the record |
+| PATCH | /api/v1/patients/{patient_id} | Admin edits allowed fields or assigned provider updates contact fields |
+| DELETE | /api/v1/patients/{patient_id} | Admin archives the record and preserves its history |
+| POST | /api/v1/patients/{patient_id}/provider-assignments | Admin grants an active provider coverage |
+| GET | /api/v1/patients/{patient_id}/provider-assignments | Admin lists current and historical assignments |
+| PATCH | /api/v1/patients/{patient_id}/provider-assignments/{assignment_id} | Admin sets or shortens the end of coverage |
+| PUT | /api/v1/patients/{patient_id}/provider-assignments/{assignment_id}/revocation | Admin revokes coverage, preserving the first revocation timestamp |
 
-Invalid payloads return 422; duplicate record numbers return 409. PATCH can clear email/phone with null, but cannot clear required fields or change the record number. DELETE sets inactive_at and status, preserves related data, and hides the record from API reads. Setting status inactive alone represents account suspension and does not delete the record. No restore endpoint exists in Sprint 1.
+Grant input includes `provider_id`, offset-aware `starts_at`, and optional offset-aware `ends_at`. The start is inclusive and the end exclusive. A revoked assignment stops granting access on the next request. Grant retries with the same unchanged window return the existing assignment. Renewed coverage after an ended or revoked grant uses a new start date-time. Audited registry and assignment operations return an `X-Request-ID`.
+
+Patient registration conflicts return `409`. Patient patch can clear email or phone with null. Required fields and record number retain their existing constraints. Archive sets `inactive_at` and `status`, retains related data, and removes the patient from active registry reads.
 
 ## Sprint 2 API
 
@@ -73,7 +81,7 @@ Set these values in the API process environment. Keep signing keys and temporary
 | `CARECONNECT_JWT_AUDIENCE` | Audience for the `aud` claim |
 | `CARECONNECT_ADHERENCE_THRESHOLD` | Integer percentage from 0 to 100, default 80 |
 
-Send form fields `grant_type=password`, `username`, and `password` to the token endpoint. On a disposable database, provision a fictional `AppUser` with role `provider` and `is_active=True`, then create a `PrototypeCredential` for that user with the salt and digest returned by `app.auth.hash_password`. Add a `ProviderAssignment` for the fictional patient with a UTC `starts_at` and optional `ends_at`. The integration tests show exact provisioning, including a synthetic medication and scheduled doses. Run `python -m pytest -q tests/test_auth.py tests/test_care_plan_lifecycle.py tests/test_medications.py` for a reproducible smoke check. [Implementation references](docs/sprint-2-implementation-references.md)
+Send form fields `grant_type=password`, `username`, and `password` to the token endpoint. On a disposable database, provision a fictional `AppUser` with role `admin` or `provider` and `is_active=True`, then create a `PrototypeCredential` for that user with the salt and digest returned by `app.auth.hash_password`. Sign in as the admin to register a fictional patient and grant a separately provisioned provider coverage. The integration tests show exact provisioning, including a synthetic medication and scheduled doses. Run `python -m pytest -q tests/test_auth.py tests/test_care_plan_lifecycle.py tests/test_medications.py` for a reproducible smoke check. [Implementation references](docs/sprint-2-implementation-references.md)
 
 ## Sprint 3 provider dashboard
 
@@ -113,6 +121,6 @@ Run the setup commands above from that directory. The Sprint 3 submission uses t
 
 ## Scope and limitations
 
-Sprint 1 established the four core models and the local unauthenticated patient API. Sprint 2 adds synthetic token issuance, assignment-scoped care-plan versions, dose status history, adherence, and persisted alerts. Sprint 3 adds the assigned-cohort risk API and Dash provider view. Production identity and deployment validation are later work. The background evaluator runs in the API process.
+Sprint 1 established the four core models. The patient registry now requires authenticated roles and scopes provider access to current assignments. Sprint 2 adds synthetic token issuance, assignment-scoped care-plan versions, dose status history, adherence, and persisted alerts. Sprint 3 adds the assigned-cohort risk API and Dash provider view. Production identity and deployment validation are later work. The background evaluator runs in the API process.
 
 Bind the prototype to loopback and use synthetic data only. PostgreSQL remains the target and needs deployment and concurrency verification. See [the Sprint 1 design notes](docs/design-deviations.md) for the baseline differences from the October 19 design.

@@ -1,5 +1,5 @@
 import logging
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from typing import NoReturn
@@ -11,6 +11,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from .models import AppUser, AuditEvent, Patient, ProviderAssignment
+from .risk_models import CohortReadAudit
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +35,63 @@ def deny_provider_request(
     raise HTTPException(status_code, detail, headers={'X-Request-ID': request_id})
 
 
+def require_available_patient(session: Session, audit: AuditEvent) -> None:
+    patient_id = session.scalar(
+        select(Patient.id)
+        .where(Patient.id == audit.patient_id, Patient.inactive_at.is_(None))
+        .with_for_update()
+    )
+    if patient_id is None:
+        deny_provider_request(session, audit, 'patient_unavailable', 404, 'Patient not found')
+
+
+def _load_assignments(
+    session: Session, actor_id: UUID, patient_id: UUID | None,
+) -> Sequence[ProviderAssignment]:
+    statement = select(ProviderAssignment).where(
+        ProviderAssignment.provider_id == actor_id,
+        ProviderAssignment.revoked_at.is_(None),
+    )
+    if patient_id is not None:
+        statement = statement.where(ProviderAssignment.patient_id == patient_id)
+    return session.scalars(statement.order_by(ProviderAssignment.id).with_for_update()).all()
+
+
+def _is_current(assignment: ProviderAssignment, when: datetime) -> bool:
+    return assignment.starts_at <= when and (assignment.ends_at is None or when < assignment.ends_at)
+
+
+def _request_scope(
+    session: Session, actor_id: UUID, clock: Callable[[], datetime],
+    allowed_roles: tuple[str, ...], patient_id: UUID | None = None,
+) -> tuple[str | None, datetime, set[UUID]]:
+    actor = session.scalar(select(AppUser).where(AppUser.id == actor_id).with_for_update())
+    if actor is None or not actor.is_active or actor.role not in allowed_roles:
+        return None, clock(), set()
+    assignments = _load_assignments(session, actor_id, patient_id) if actor.role == 'provider' else ()
+    decided_at = clock()
+    eligible_ids = {assignment.patient_id for assignment in assignments if _is_current(assignment, decided_at)}
+    return actor.role, decided_at, eligible_ids
+
+
+@contextmanager
+def _audited_transaction(
+    session: Session, response: Response, operation: str,
+) -> Iterator[tuple[UUID, dict[str, str]]]:
+    request_id = uuid4()
+    trace = {'X-Request-ID': str(request_id)}
+    response.headers.update(trace)
+    try:
+        if session.get_bind().dialect.name == 'sqlite':
+            # Reserve SQLite's writer before reading authorization or writing an audit.
+            session.connection().exec_driver_sql('BEGIN IMMEDIATE')
+        yield request_id, trace
+    except SQLAlchemyError:
+        session.rollback()
+        logger.error('%s transaction failed for request %s', operation, request_id)
+        raise HTTPException(500, f'{operation} could not be completed', headers=trace) from None
+
+
 @contextmanager
 def provider_request(
     session: Session,
@@ -44,31 +102,11 @@ def provider_request(
     *,
     action: str,
     operation: str,
+    allowed_roles: tuple[str, ...] = ('provider',),
+    require_patient: bool = True,
 ) -> Iterator[AuditEvent]:
-    request_id = uuid4()
-    response.headers['X-Request-ID'] = str(request_id)
-
-    try:
-        if session.get_bind().dialect.name == 'sqlite':
-            # Reserve SQLite's writer before reading the role and assignment.
-            session.connection().exec_driver_sql('BEGIN IMMEDIATE')
-
-        actor = session.scalar(select(AppUser).where(AppUser.id == actor_id).with_for_update())
-        allowed_role = actor is not None and actor.is_active and actor.role == 'provider'
-        assignments = ()
-        if allowed_role:
-            assignments = session.scalars(
-                select(ProviderAssignment)
-                .where(
-                    ProviderAssignment.provider_id == actor_id,
-                    ProviderAssignment.patient_id == patient_id,
-                    ProviderAssignment.revoked_at.is_(None),
-                )
-                .order_by(ProviderAssignment.id)
-                .with_for_update()
-            ).all()
-
-        decided_at = clock()
+    with _audited_transaction(session, response, operation) as (request_id, _):
+        role, decided_at, eligible_ids = _request_scope(session, actor_id, clock, allowed_roles, patient_id)
         audit = AuditEvent(
             actor_id=actor_id,
             patient_id=patient_id,
@@ -78,29 +116,42 @@ def provider_request(
             created_at=decided_at,
         )
         forbidden = f'{operation} is not permitted'
-        if not allowed_role:
+        if role is None:
             deny_provider_request(session, audit, 'role_not_allowed', 403, forbidden)
-        if not any(
-            assignment.starts_at <= decided_at
-            and (assignment.ends_at is None or decided_at < assignment.ends_at)
-            for assignment in assignments
-        ):
+        if role == 'provider' and patient_id not in eligible_ids:
             deny_provider_request(session, audit, 'no_active_assignment', 403, forbidden)
 
-        available_patient_id = session.scalar(
-            select(Patient.id)
-            .where(Patient.id == patient_id, Patient.inactive_at.is_(None))
-            .with_for_update()
-        )
-        if available_patient_id is None:
-            deny_provider_request(session, audit, 'patient_unavailable', 404, 'Patient not found')
+        if require_patient:
+            require_available_patient(session, audit)
 
         yield audit
         session.add(audit)
         session.commit()
-    except SQLAlchemyError:
-        session.rollback()
-        logger.error('%s transaction failed for request %s', operation, request_id)
-        raise HTTPException(
-            500, f'{operation} could not be completed', headers={'X-Request-ID': str(request_id)}
-        ) from None
+
+
+@contextmanager
+def cohort_request(
+    session: Session,
+    actor_id: UUID,
+    clock: Callable[[], datetime],
+    response: Response,
+    *,
+    action: str,
+    operation: str,
+    allowed_roles: tuple[str, ...] = ('provider',),
+) -> Iterator[tuple[datetime, set[UUID] | None]]:
+    with _audited_transaction(session, response, operation) as (request_id, trace):
+        role, decided_at, eligible_ids = _request_scope(session, actor_id, clock, allowed_roles)
+        audit = CohortReadAudit(actor_id=actor_id, request_id=request_id, created_at=decided_at, action=action)
+        if role is None:
+            audit.result = 'denied'
+            audit.reason = 'role_not_allowed'
+            session.add(audit)
+            session.commit()
+            raise HTTPException(403, f'{operation} is not permitted', headers=trace)
+
+        # None is the explicitly granted registry-wide admin scope.
+        yield decided_at, eligible_ids if role == 'provider' else None
+        audit.result = 'read'
+        session.add(audit)
+        session.commit()
