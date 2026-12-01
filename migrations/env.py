@@ -1,6 +1,6 @@
 from alembic import context
 from app.database import Base, engine
-from app import models
+from app import dose_models, models, plan_versions
 config = context.config
 target_metadata = Base.metadata
 if context.is_offline_mode():
