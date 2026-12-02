@@ -60,13 +60,14 @@ class Patient(Identity, Base):
 
 class VitalSigns(Identity, Base):
     __tablename__ = 'vital_signs'
-    patient_id: Mapped[UUID] = mapped_column(ForeignKey('patient.id', ondelete='RESTRICT'), index=True)
+    patient_id: Mapped[UUID] = mapped_column(ForeignKey('patient.id', ondelete='RESTRICT'))
     measured_at: Mapped[datetime] = mapped_column(UTCDateTime())
     kind: Mapped[str] = mapped_column(String(16))
     value: Mapped[Decimal] = mapped_column(Numeric(12,3))
     unit: Mapped[str] = mapped_column(String(16))
     patient: Mapped[Patient] = relationship(back_populates='vital_signs')
     __table_args__ = (
+        Index('ix_vital_signs_patient_kind_measured_at', 'patient_id', 'kind', 'measured_at'),
         CheckConstraint('value > 0', name='ck_vital_positive'),
         CheckConstraint("(kind='heart_rate' AND unit='bpm') OR (kind='weight' AND unit='kg') OR (kind='glucose' AND unit='mg/dL') OR (kind IN ('systolic','diastolic') AND unit='mmHg')", name='ck_vital_unit'),
     )
