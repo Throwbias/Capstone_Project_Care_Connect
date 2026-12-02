@@ -106,7 +106,17 @@ pytest -q
 alembic check
 ```
 
-Tests use isolated temporary SQLite files. Tests cover the Sprint 1 models and patient API, synthetic authentication, assignment boundaries, care-plan version retention, dose history, adherence, and alerts. Migration tests upgrade a fresh database, check metadata drift, downgrade, and upgrade again. GitHub Actions runs the same suite on Python 3.12.
+Tests use isolated temporary SQLite files. Tests cover the Sprint 1 models and patient API, synthetic authentication, assignment boundaries, care-plan version retention, dose history, adherence, and alerts. Migration tests upgrade a fresh database, check metadata drift, downgrade, and upgrade again.
+
+To include the Chromium system test, install the browser test dependencies and run both test directories. On a fresh Linux host you can add `--with-deps` to Playwright's install command to install the browser's operating system dependencies.
+
+```bash
+python -m pip install -r requirements-system.txt
+python -m playwright install --only-shell chromium
+python -m pytest -q tests system_tests
+```
+
+The system test starts Uvicorn on an ephemeral loopback port with an Alembic-migrated SQLite database. It signs in as a synthetic provider and verifies that an admin's API revocation clears the patient from the open dashboard on its next poll. GitHub Actions runs both test directories on Python 3.12.
 
 ## Repository workflow
 
