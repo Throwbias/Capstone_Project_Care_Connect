@@ -1,13 +1,14 @@
 from collections.abc import Mapping
 from datetime import datetime
+from hmac import compare_digest, digest
 from json import dumps
-from secrets import token_urlsafe
+from secrets import token_bytes, token_urlsafe
 from time import monotonic
 from typing import Annotated, Any
 from zoneinfo import ZoneInfo
 
 import httpx
-from dash import Dash, Input, Output, ctx, dcc, html
+from dash import Dash, Input, Output, State, ctx, dcc, html, no_update
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from sqlalchemy import select
@@ -116,6 +117,7 @@ def _layout() -> html.Main:
             html.Form(html.Button('Sign out', type='submit'), action=f'{_DASH_PATH}/sign-out', method='post'),
         ], className='masthead'),
         dcc.Interval(id='risk-refresh', interval=_REFRESH_MS, n_intervals=0),
+        dcc.Store(id='risk-render-stamp', storage_type='memory'),
         html.P(id='risk-status', className='notice', role='status'),
         html.Div([
             html.Section([
@@ -217,7 +219,7 @@ def _open_alerts(patients: list[dict]):
 
 
 def _clear_dashboard(message: str):
-    return _tier_chart({}), [], None, None, None, None, message
+    return _tier_chart({}), [], None, None, None, None, message, None
 
 
 def _same_origin(request: Request) -> bool:
@@ -230,6 +232,7 @@ def _same_origin(request: Request) -> bool:
 def register_dashboard(api: FastAPI) -> None:
     # Opaque sessions are process-local in the single-process synthetic prototype.
     sessions: dict[str, tuple[str, float]] = {}
+    render_key = token_bytes(32)
 
     def dashboard_token(session_id: str | None) -> str | None:
         if not session_id:
@@ -356,11 +359,14 @@ def register_dashboard(api: FastAPI) -> None:
         Output('risk-summary', 'children'),
         Output('risk-alerts', 'children'),
         Output('risk-status', 'children'),
+        Output('risk-render-stamp', 'data'),
         Input('risk-refresh', 'n_intervals'),
         Input('risk-patient', 'value'),
+        State('risk-render-stamp', 'data'),
     )
-    async def refresh_cohort(_tick, selected):
-        token = dashboard_token(ctx.cookies.get(_COOKIE))
+    async def refresh_cohort(_tick, requested_patient, previous_stamp):
+        session_id = ctx.cookies.get(_COOKIE)
+        token = dashboard_token(session_id)
         if token is None:
             return _clear_dashboard('Sign in to view the assigned cohort.')
 
@@ -374,8 +380,21 @@ def register_dashboard(api: FastAPI) -> None:
         data = response.json()
         patients = data['patients']
         by_id = {patient['patient_id']: patient for patient in patients}
-        selected = selected if isinstance(selected, str) and selected in by_id else None
-        updated = datetime.fromisoformat(data['as_of']).astimezone(_CHICAGO)
+        selected = requested_patient if isinstance(requested_patient, str) and requested_patient in by_id else None
+        updated = datetime.fromisoformat(data.pop('as_of')).astimezone(_CHICAGO)
+        status = updated.strftime('Updated %b %d, %Y at %I:%M:%S %p %Z')
+        # The browser keeps an opaque, session-bound stamp. Polls always recheck the current cohort.
+        rendered = dumps([session_id, selected, data], sort_keys=True, separators=(',', ':')).encode()
+        stamp = digest(render_key, rendered, 'sha256').hex()
+        if (
+            ctx.triggered_prop_ids.keys() == {'risk-refresh.n_intervals'}
+            and requested_patient == selected
+            and isinstance(previous_stamp, str)
+            and len(previous_stamp) == len(stamp)
+            and compare_digest(previous_stamp.encode(), stamp.encode())
+        ):
+            return (*([no_update] * 6), status, no_update)
+
         return (
             _tier_chart(data['counts']),
             [{'label': _patient_name(patient), 'value': patient['patient_id']} for patient in patients],
@@ -383,5 +402,6 @@ def register_dashboard(api: FastAPI) -> None:
             _cohort_table(patients),
             _patient_summary(by_id.get(selected), data['rules'], data['recent_window'], data['comparison_window']),
             _open_alerts(patients),
-            updated.strftime('Updated %b %d, %Y at %I:%M:%S %p %Z'),
+            status,
+            stamp,
         )
