@@ -390,6 +390,7 @@ def register_dashboard(api: FastAPI) -> None:
             ctx.triggered_prop_ids.keys() == {'risk-refresh.n_intervals'}
             and requested_patient == selected
             and isinstance(previous_stamp, str)
+            and previous_stamp.isascii()
             and len(previous_stamp) == len(stamp)
             and compare_digest(previous_stamp.encode(), stamp.encode())
         ):

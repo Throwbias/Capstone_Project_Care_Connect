@@ -109,7 +109,7 @@ def _api_headers(client, credentials=CREDENTIALS):
 def _refresh(client, tick=0, selected=None, stamp=None):
     dependencies = client.get(f'{DASH}/_dash-dependencies').json()
     callback = next(dependency for dependency in dependencies if 'risk-counts.figure' in dependency['output'])
-    response = client.post(f'{DASH}/_dash-update-component', json={
+    payload = {
         'output': callback['output'],
         'outputs': OUTPUTS,
         'inputs': [
@@ -118,7 +118,10 @@ def _refresh(client, tick=0, selected=None, stamp=None):
         ],
         'state': [{'id': 'risk-render-stamp', 'property': 'data', 'value': stamp}],
         'changedPropIds': ['risk-refresh.n_intervals'],
-    })
+    }
+    response = client.post(
+        f'{DASH}/_dash-update-component', content=json.dumps(payload), headers={'Content-Type': 'application/json'},
+    )
     assert response.status_code == 200
     return response.json()['response']
 
@@ -209,6 +212,10 @@ def test_unchanged_dashboard_poll_refreshes_status_without_resending_cohort(clie
     fresh_tab = _refresh(client, tick=1, selected=patient_id)
     assert fresh_tab['risk-patient']['value'] == patient_id
     assert fresh_tab['risk-render-stamp']['data'] == stamp
+
+    malformed = _refresh(client, tick=2, selected=patient_id, stamp=chr(0xD800) * len(stamp))
+    assert malformed['risk-patient']['value'] == patient_id
+    assert malformed['risk-render-stamp']['data'] == stamp
 
 
 def test_dashboard_clears_the_cohort_when_provider_access_is_revoked(
