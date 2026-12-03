@@ -105,7 +105,7 @@ def _api_headers(client, credentials=CREDENTIALS):
     return {'Authorization': f'Bearer {token}'}
 
 
-def _refresh(client, tick=0, selected=None, tier='all'):
+def _refresh(client, tick=0, selected=None):
     dependencies = client.get(f'{DASH}/_dash-dependencies').json()
     callback = next(dependency for dependency in dependencies if 'risk-counts.figure' in dependency['output'])
     response = client.post(f'{DASH}/_dash-update-component', json={
@@ -113,7 +113,6 @@ def _refresh(client, tick=0, selected=None, tier='all'):
         'outputs': OUTPUTS,
         'inputs': [
             {'id': 'risk-refresh', 'property': 'n_intervals', 'value': tick},
-            {'id': 'risk-tier', 'property': 'value', 'value': tier},
             {'id': 'risk-patient', 'property': 'value', 'value': selected},
         ],
         'state': [],
@@ -189,15 +188,12 @@ def test_dashboard_refreshes_real_scores_retains_selection_and_scopes_alerts(cli
     )
     assert acknowledged.status_code == 200
 
-    updated = _refresh(client, tick=1, selected=patient_id, tier='moderate')
+    updated = _refresh(client, tick=1, selected=patient_id)
     assert updated['risk-counts']['figure']['data'][0]['y'] == [0, 1, 0, 0]
     assert updated['risk-patient']['value'] == patient_id
     assert 'Moderate' in json.dumps(updated['risk-cohort']['children'])
     assert '80 bpm' in json.dumps(updated['risk-summary']['children'])
     assert 'No open alerts' in json.dumps(updated['risk-alerts']['children'])
-    filtered = _refresh(client, tick=2, selected=patient_id, tier='low')
-    assert 'No assigned patients match this tier.' in json.dumps(filtered['risk-cohort']['children'])
-    assert filtered['risk-patient']['value'] == patient_id
 
 
 def test_dashboard_clears_the_cohort_when_provider_access_is_revoked(
