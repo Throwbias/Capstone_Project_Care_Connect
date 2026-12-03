@@ -114,12 +114,31 @@ def test_provider_dashboard_removes_revoked_patient_on_live_refresh(live_app):
             page.get_by_label('Password').fill(PROVIDER['password'])
             page.get_by_role('button', name='Sign in').click()
             expect(page.get_by_role('heading', name='Provider dashboard')).to_be_visible()
-            patient_row = page.get_by_role('row').filter(has_text=PATIENT_LABEL)
+            patient_row = page.get_by_role('row', include_hidden=True).filter(has_text=PATIENT_LABEL)
             expect(patient_row).to_be_visible(timeout=15_000)
             patient_picker = page.locator('#risk-patient')
             patient_picker.click()
             page.locator('.dash-dropdown-option').filter(has_text=PATIENT_LABEL).click()
             expect(page.get_by_text('Risk tier', exact=True)).to_be_visible()
+
+            tier_requests = []
+
+            def record_tier_request(request):
+                if request.method == 'POST' and '/_dash-update-component' in request.url:
+                    changes = (request.post_data_json or {}).get('changedPropIds', [])
+                    if 'risk-tier.value' in changes:
+                        tier_requests.append(request)
+
+            page.on('request', record_tier_request)
+            page.locator('#risk-tier').click()
+            page.locator('.dash-dropdown-option').get_by_text('Low', exact=True).click()
+            expect(page.get_by_text('No assigned patients match this tier.')).to_be_visible()
+            expect(patient_row).to_be_hidden()
+            expect(patient_row).to_have_count(1)
+            expect(patient_picker).to_contain_text(PATIENT_LABEL)
+            page.locator('#risk-tier').click()
+            page.locator('.dash-dropdown-option').get_by_text('Insufficient data', exact=True).click()
+            expect(patient_row).to_be_visible()
 
             navigations = []
             page.on('framenavigated', lambda frame: navigations.append(frame) if frame == page.main_frame else None)
@@ -133,5 +152,6 @@ def test_provider_dashboard_removes_revoked_patient_on_live_refresh(live_app):
             expect(page.get_by_role('status')).to_contain_text('Updated')
             expect(page.get_by_role('button', name='Sign out')).to_be_visible()
             assert navigations == []
+            assert tier_requests == []
         finally:
             browser.close()

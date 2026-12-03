@@ -2,7 +2,7 @@ from datetime import UTC, date, datetime, timedelta
 from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import event, select
 from sqlalchemy.orm import Session
 
 from app.main import app
@@ -88,6 +88,33 @@ def test_provider_list_and_detail_use_current_assignments(client, session, regis
         assignment.revoked_at = NOW
     assert client.get(PATIENTS, headers=provider_headers).json() == []
     assert client.get(allowed_url, headers=provider_headers).status_code == 403
+
+
+def test_authorized_detail_reads_the_patient_row_once(client, session, registry):
+    patients, authorization = registry
+    assigned = patients['DEMO-ASSIGNED']
+    engine = session.get_bind()
+    patient_reads = []
+
+    def record_patient_read(_connection, _cursor, statement, _parameters, _context, _executemany):
+        sql = ' '.join(statement.lower().split())
+        if sql.startswith('select ') and ' from patient ' in sql:
+            patient_reads.append(sql)
+
+    event.listen(engine, 'before_cursor_execute', record_patient_read)
+    try:
+        response = client.get(f'{PATIENTS}/{assigned}', headers=authorization['provider'])
+    finally:
+        event.remove(engine, 'before_cursor_execute', record_patient_read)
+
+    assert response.status_code == 200
+    assert response.json()['id'] == str(assigned)
+    assert len(patient_reads) == 1
+    with Session(engine) as independent:
+        audit = independent.scalar(select(AuditEvent).where(
+            AuditEvent.request_id == UUID(response.headers['X-Request-ID']),
+        ))
+        assert (audit.action, audit.result) == ('patient.read', 'read')
 
 
 def test_provider_cannot_update_unassigned_or_identity_fields(client, session, registry):

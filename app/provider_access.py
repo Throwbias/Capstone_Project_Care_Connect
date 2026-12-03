@@ -2,11 +2,11 @@ import logging
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime
-from typing import NoReturn
+from typing import NoReturn, TypeVar
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException, Response
-from sqlalchemy import select
+from sqlalchemy import Select, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -14,6 +14,7 @@ from .models import AppUser, AuditEvent, Patient, ProviderAssignment
 from .risk_models import CohortReadAudit
 
 logger = logging.getLogger(__name__)
+_PatientSelection = TypeVar('_PatientSelection', UUID, Patient)
 
 
 def get_decision_clock() -> Callable[[], datetime]:
@@ -35,14 +36,23 @@ def deny_provider_request(
     raise HTTPException(status_code, detail, headers={'X-Request-ID': request_id})
 
 
-def require_available_patient(session: Session, audit: AuditEvent) -> None:
-    patient_id = session.scalar(
-        select(Patient.id)
-        .where(Patient.id == audit.patient_id, Patient.inactive_at.is_(None))
-        .with_for_update()
+def _select_available_patient(
+    session: Session, audit: AuditEvent, statement: Select[tuple[_PatientSelection]],
+) -> _PatientSelection:
+    patient = session.scalar(
+        statement.where(Patient.id == audit.patient_id, Patient.inactive_at.is_(None)).with_for_update()
     )
-    if patient_id is None:
+    if patient is None:
         deny_provider_request(session, audit, 'patient_unavailable', 404, 'Patient not found')
+    return patient
+
+
+def require_available_patient(session: Session, audit: AuditEvent) -> None:
+    _select_available_patient(session, audit, select(Patient.id))
+
+
+def load_available_patient(session: Session, audit: AuditEvent) -> Patient:
+    return _select_available_patient(session, audit, select(Patient))
 
 
 def _load_assignments(

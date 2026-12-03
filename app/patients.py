@@ -11,7 +11,9 @@ from sqlalchemy.orm import Session
 from .auth import authenticated_actor_id
 from .database import get_session
 from .models import Patient
-from .provider_access import cohort_request, deny_provider_request, get_decision_clock, provider_request
+from .provider_access import (
+    cohort_request, deny_provider_request, get_decision_clock, load_available_patient, provider_request,
+)
 from .schemas import PatientCreate, PatientRead, PatientUpdate
 
 router = APIRouter(prefix='/api/v1/patients', tags=['Patients'])
@@ -82,9 +84,9 @@ def read_patient(
 ):
     with provider_request(
         session, actor_id, patient_id, clock, response,
-        action='patient.read', operation='Patient access', allowed_roles=_REGISTRY_READ_ROLES,
+        action='patient.read', operation='Patient access', allowed_roles=_REGISTRY_READ_ROLES, require_patient=False,
     ) as audit:
-        result = PatientRead.model_validate(session.get(Patient, patient_id))
+        result = PatientRead.model_validate(load_available_patient(session, audit))
         audit.result = 'read'
     return result
 

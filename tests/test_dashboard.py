@@ -23,6 +23,7 @@ OUTPUTS = [
     {'id': 'risk-summary', 'property': 'children'},
     {'id': 'risk-alerts', 'property': 'children'},
     {'id': 'risk-status', 'property': 'children'},
+    {'id': 'risk-render-stamp', 'property': 'data'},
 ]
 
 
@@ -105,20 +106,22 @@ def _api_headers(client, credentials=CREDENTIALS):
     return {'Authorization': f'Bearer {token}'}
 
 
-def _refresh(client, tick=0, selected=None, tier='all'):
+def _refresh(client, tick=0, selected=None, stamp=None):
     dependencies = client.get(f'{DASH}/_dash-dependencies').json()
     callback = next(dependency for dependency in dependencies if 'risk-counts.figure' in dependency['output'])
-    response = client.post(f'{DASH}/_dash-update-component', json={
+    payload = {
         'output': callback['output'],
         'outputs': OUTPUTS,
         'inputs': [
             {'id': 'risk-refresh', 'property': 'n_intervals', 'value': tick},
-            {'id': 'risk-tier', 'property': 'value', 'value': tier},
             {'id': 'risk-patient', 'property': 'value', 'value': selected},
         ],
-        'state': [],
+        'state': [{'id': 'risk-render-stamp', 'property': 'data', 'value': stamp}],
         'changedPropIds': ['risk-refresh.n_intervals'],
-    })
+    }
+    response = client.post(
+        f'{DASH}/_dash-update-component', content=json.dumps(payload), headers={'Content-Type': 'application/json'},
+    )
     assert response.status_code == 200
     return response.json()['response']
 
@@ -189,15 +192,30 @@ def test_dashboard_refreshes_real_scores_retains_selection_and_scopes_alerts(cli
     )
     assert acknowledged.status_code == 200
 
-    updated = _refresh(client, tick=1, selected=patient_id, tier='moderate')
+    updated = _refresh(client, tick=1, selected=patient_id, stamp=initial['risk-render-stamp']['data'])
     assert updated['risk-counts']['figure']['data'][0]['y'] == [0, 1, 0, 0]
     assert updated['risk-patient']['value'] == patient_id
     assert 'Moderate' in json.dumps(updated['risk-cohort']['children'])
     assert '80 bpm' in json.dumps(updated['risk-summary']['children'])
     assert 'No open alerts' in json.dumps(updated['risk-alerts']['children'])
-    filtered = _refresh(client, tick=2, selected=patient_id, tier='low')
-    assert 'No assigned patients match this tier.' in json.dumps(filtered['risk-cohort']['children'])
-    assert filtered['risk-patient']['value'] == patient_id
+
+
+def test_unchanged_dashboard_poll_refreshes_status_without_resending_cohort(client, dashboard_cohort):
+    patient_id, _, _ = dashboard_cohort
+    assert _sign_in(client).status_code == 303
+    initial = _refresh(client, selected=patient_id)
+    stamp = initial['risk-render-stamp']['data']
+
+    unchanged = _refresh(client, tick=1, selected=patient_id, stamp=stamp)
+    assert unchanged == {'risk-status': initial['risk-status']}
+
+    fresh_tab = _refresh(client, tick=1, selected=patient_id)
+    assert fresh_tab['risk-patient']['value'] == patient_id
+    assert fresh_tab['risk-render-stamp']['data'] == stamp
+
+    malformed = _refresh(client, tick=2, selected=patient_id, stamp=chr(0xD800) * len(stamp))
+    assert malformed['risk-patient']['value'] == patient_id
+    assert malformed['risk-render-stamp']['data'] == stamp
 
 
 def test_dashboard_clears_the_cohort_when_provider_access_is_revoked(
@@ -205,12 +223,14 @@ def test_dashboard_clears_the_cohort_when_provider_access_is_revoked(
 ):
     patient_id, _, _ = dashboard_cohort
     assert _sign_in(client).status_code == 303
-    assert _refresh(client, selected=patient_id)['risk-patient']['value'] == patient_id
+    initial = _refresh(client, selected=patient_id)
+    assert initial['risk-patient']['value'] == patient_id
 
     session.get(AppUser, dashboard_identity).is_active = False
     session.commit()
 
-    revoked = _refresh(client, tick=1, selected=patient_id)
+    revoked = _refresh(client, tick=1, selected=patient_id, stamp=initial['risk-render-stamp']['data'])
+    assert revoked['risk-render-stamp']['data'] is None
     assert revoked['risk-patient'] == {'options': [], 'value': None}
     assert 'Provider access is unavailable' in revoked['risk-status']['children']
     assert 'DASH-1' not in json.dumps(revoked)
@@ -240,7 +260,7 @@ def test_dashboard_removes_a_revoked_assignment_on_refresh(client, session, dash
     )
     assert response.status_code == 200
 
-    refreshed = _refresh(client, tick=1, selected=patient_id)
+    refreshed = _refresh(client, tick=1, selected=patient_id, stamp=initial['risk-render-stamp']['data'])
     assert refreshed['risk-patient'] == {'options': [], 'value': None}
     assert refreshed['risk-status']['children'].startswith('Updated ')
     assert 'DASH-1' not in json.dumps(refreshed['risk-cohort']['children'])
