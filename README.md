@@ -2,27 +2,57 @@
 
 Academic prototype for CSC5324, Aaron Tobias. Fictional records only.
 
-## Setup
+## Local deployment
 
-Use Python 3.12. From your clone or extracted project directory:
+Use Python 3.12 and a new local SQLite file for this fictional demo. Run these commands from the repository root.
+
+### macOS or Linux
 
 ```bash
-python3 -m venv .venv
+python3.12 -m venv .venv
 source .venv/bin/activate
-pip install -r requirements.txt
-alembic upgrade head
-uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
+python -m pip install -r requirements.txt
+
+export DATABASE_URL='sqlite:///./careconnect-demo.db'
+export CARECONNECT_ENABLE_PROTOTYPE_PASSWORD_GRANT=1
+export CARECONNECT_JWT_SECRET="$(python -c 'import secrets; print(secrets.token_urlsafe(48))')"
+export CARECONNECT_JWT_ISSUER='careconnect-local'
+export CARECONNECT_JWT_AUDIENCE='careconnect-demo'
+
+python -m alembic upgrade head
+python -m scripts.seed_demo
+python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1
 ```
 
-Windows PowerShell: activate with `.venv\Scripts\Activate.ps1` instead.
-Open http://127.0.0.1:8000/docs for interactive OpenAPI documentation.
-The database starts empty. Use the synthetic sign-in setup below to provision an active admin and authorize `/docs` with that account. The admin can register a fictional patient with this example body.
+### Windows PowerShell
 
-```json
-{"record_number":"DEMO001","first_name":"Alex","last_name":"Example","date_of_birth":"1980-01-01","email":"alex@example.org"}
+```powershell
+py -3.12 -m venv .venv
+$CareConnectPython = '.\.venv\Scripts\python.exe'
+& $CareConnectPython -m pip install -r requirements.txt
+
+$env:DATABASE_URL = 'sqlite:///./careconnect-demo.db'
+$env:CARECONNECT_ENABLE_PROTOTYPE_PASSWORD_GRANT = '1'
+$env:CARECONNECT_JWT_SECRET = & $CareConnectPython -c 'import secrets; print(secrets.token_urlsafe(48))'
+$env:CARECONNECT_JWT_ISSUER = 'careconnect-local'
+$env:CARECONNECT_JWT_AUDIENCE = 'careconnect-demo'
+
+& $CareConnectPython -m alembic upgrade head
+& $CareConnectPython -m scripts.seed_demo
+& $CareConnectPython -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1
 ```
 
-The default SQLite database is `careconnect.db`. Override `DATABASE_URL` in your shell if needed; `.env` is an example only and is not automatically loaded. Database creation uses Alembic, not application startup.
+If the Windows Python launcher is unavailable, invoke your installed Python 3.12 executable with `-m venv .venv`.
+
+### Verify the demo
+
+1. Open [the provider dashboard](http://127.0.0.1:8000/dashboard/) and sign in with the provider username and password printed by the loader.
+2. Confirm that Synthetic Maple and Synthetic Cedar appear. With the default thresholds, Maple is Low, Cedar is High, and Cedar has an open adherence alert. Select a patient to view its contributing values.
+3. Open [the API reference](http://127.0.0.1:8000/docs). The separate demo admin account can authorize patient registry and assignment operations.
+
+The loader creates fictional records relative to the current Chicago date. Use a fresh database filename and rerun the migration and loader to reset the demo. The loader accepts only an explicit migrated SQLite file with empty patient and user tables. It prints random demo passwords once and stores salted hashes. Keep the displayed credentials and JWT key private and out of Git.
+
+Set the configuration in the shell that runs the app. See [synthetic sign-in configuration](#synthetic-sign-in-configuration) for variable descriptions and threshold defaults. Alembic prepares the database before startup. The demo uses one process, binds to loopback, and uses fictional data. Production identity, deployment, and PostgreSQL concurrency remain outside this local guide.
 
 ## Patient registry and assignment administration
 
@@ -80,12 +110,13 @@ Set these values in the API process environment. Keep signing keys and temporary
 | `CARECONNECT_JWT_ISSUER` | Issuer for the `iss` claim |
 | `CARECONNECT_JWT_AUDIENCE` | Audience for the `aud` claim |
 | `CARECONNECT_ADHERENCE_THRESHOLD` | Integer percentage from 0 to 100, default 80 |
+| `CARECONNECT_RISK_VITAL_CHANGE_PERCENT` | Heart-rate change percentage trigger, default 20 |
 
-Send form fields `grant_type=password`, `username`, and `password` to the token endpoint. On a disposable database, provision a fictional `AppUser` with role `admin` or `provider` and `is_active=True`, then create a `PrototypeCredential` for that user with the salt and digest returned by `app.auth.hash_password`. Sign in as the admin to register a fictional patient and grant a separately provisioned provider coverage. The integration tests show exact provisioning, including a synthetic medication and scheduled doses. Run `python -m pytest -q tests/test_auth.py tests/test_care_plan_lifecycle.py tests/test_medications.py` for a reproducible smoke check. [Implementation references](docs/sprint-2-implementation-references.md)
+Send form fields `grant_type=password`, `username`, and `password` to the token endpoint. Use the generated provider and admin accounts from the [local deployment](#local-deployment) steps. Sign in as the admin to register additional fictional patients or change provider coverage. The integration tests show exact provisioning, including a synthetic medication and scheduled doses. Run `python -m pytest -q tests/test_auth.py tests/test_care_plan_lifecycle.py tests/test_medications.py` for a reproducible smoke check. [Implementation references](docs/sprint-2-implementation-references.md)
 
 ## Sprint 3 provider dashboard
 
-Run the setup and synthetic sign-in configuration above, then open [the provider dashboard](http://127.0.0.1:8000/dashboard/). Use a synthetic active provider with a current patient assignment. The dashboard shows cohort tier counts, a filterable table, contributing values for the selected patient, and open alerts. It polls the cohort API every five seconds and updates in place. An authorized selection stays selected across refreshes. The browser holds an opaque, scoped session cookie and the application keeps the bearer token server-side.
+Run the setup and synthetic sign-in configuration above, then open [the provider dashboard](http://127.0.0.1:8000/dashboard/). Use a synthetic active provider with a current patient assignment. The dashboard shows cohort tier counts, a filterable table, contributing values for the selected patient, and open alerts. Tier filtering shows or hides rows from the last authorized display in the browser. Patient selection and each five-second poll fetch the latest authorized cohort. When the display is unchanged, a poll updates only its status. An authorized selection stays selected across refreshes. The browser holds an opaque, scoped session cookie and the application keeps the bearer token server-side.
 
 | Method | Path | Behavior |
 | --- | --- | --- |
@@ -127,7 +158,7 @@ git clone https://github.com/Throwbias/Capstone_Project_Care_Connect.git
 cd Capstone_Project_Care_Connect
 ```
 
-Run the setup commands above from that directory. The Sprint 3 submission uses the verified GitHub branch or commit URL together with the authored report.
+Run the setup commands above from that directory. Use the verified GitHub commit URL together with the authored course report.
 
 ## Scope and limitations
 
