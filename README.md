@@ -130,6 +130,10 @@ Run the setup and synthetic sign-in configuration above, then open [the provider
 
 Run `python -m pytest -q tests/test_risk_api.py tests/test_provider_inputs.py tests/test_dashboard.py` for scoring, scoping, and callback verification. [Implementation research](docs/sprint-3-implementation-references.md)
 
+## Sprint 4 performance
+
+The comparison covers the heart-rate range index, patient detail lookup, browser tier filtering, and compact poll responses. [Measurements and verification](docs/sprint-4-measurements.md)
+
 ## Verification
 
 ```bash
