@@ -10,7 +10,7 @@ from sqlalchemy import Select, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from .models import AppUser, AuditEvent, Patient, ProviderAssignment
+from .models import AppUser, AuditEvent, Patient, PatientAccount, ProviderAssignment
 from .risk_models import CohortReadAudit
 
 logger = logging.getLogger(__name__)
@@ -128,6 +128,10 @@ def provider_request(
         forbidden = f'{operation} is not permitted'
         if role is None:
             deny_provider_request(session, audit, 'role_not_allowed', 403, forbidden)
+        if role == 'patient':
+            owner = session.scalar(select(PatientAccount.patient_id).where(PatientAccount.user_id == actor_id).with_for_update())
+            if owner != patient_id:
+                deny_provider_request(session, audit, 'outside_patient_account', 403, forbidden)
         if role == 'provider' and patient_id not in eligible_ids:
             deny_provider_request(session, audit, 'no_active_assignment', 403, forbidden)
 

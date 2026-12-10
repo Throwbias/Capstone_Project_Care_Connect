@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CareConnect · Patient portal</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f2f6f6;color:#193438;font:18px/1.5 system-ui}main{max-width:780px;margin:auto;padding:24px}header,section{padding:20px 24px;background:white;border-radius:12px;margin-bottom:14px}h1,h2,p{margin:0 0 10px}h2{font-size:1.3rem}label{display:block;margin:8px 0}input,button,select{font:inherit;padding:8px;border-radius:6px;border:1px solid #708887;max-width:100%}button{background:#115d58;color:white;cursor:pointer}button:disabled{opacity:.65}li{margin:12px 0}small{color:#466063}#message{min-height:1.6em}
+</style>
+<main><header><small>CareConnect · Fictional demo</small><h1>Patient portal</h1><p id="identity"></p></header>
+<p role="status" id="message"></p>
+<form id="login"><section><h2>Sign in</h2><label>Username <input name="username" autocomplete="username" required></label>
+<label>Password <input name="password" type="password" autocomplete="current-password" required></label><button>Sign in</button></section></form>
+<div id="account" hidden><section><h2>My care plan</h2><p id="plan"></p></section>
+<section><form id="vital"><h2>Log heart rate</h2><label>Heart rate (bpm) <input name="value" type="number" min="0.001" step="0.001" required></label><button>Save reading</button></form></section>
+<section><h2>Medication doses</h2><p>Most recent 50 due doses. Times are shown in your local time.</p><ul id="doses"></ul></section>
+<button type="button" id="logout">Sign out</button></div></main>
+<script>
+const el = id => document.getElementById(id);
+let token = '', patient = '', expiry;
+function signOut(message = '') {
+  clearTimeout(expiry);
+  token = patient = '';
+  el('identity').textContent = el('plan').textContent = '';
+  el('doses').replaceChildren();
+  el('vital').reset(); el('login').reset();
+  el('account').hidden = true; el('login').hidden = false;
+  el('message').textContent = message;
+}
+async function request(path, options = {}) {
+  const response = await fetch(path, {...options, headers: {...options.headers, Authorization: 'Bearer ' + token}});
+  if (response.status === 401 || response.status === 403) {
+    signOut(); throw Error('Please sign in with your patient account.');
+  }
+  if (!response.ok) {
+    const body = await response.json();
+    throw Error(typeof body.detail === 'string' ? body.detail : 'Check the entry and try again.');
+  }
+  return response.json();
+}
+function write(path, method, data) {
+  return request('/api/v1/patients/' + patient + path, {method, headers:{'Content-Type':'application/json'}, body:JSON.stringify(data)});
+}
+async function refresh() {
+  const data = await request('/api/v1/portal/me');
+  if (!token) return;
+  patient = data.patient_id;
+  el('identity').textContent = data.name;
+  el('plan').textContent = data.plan ? data.plan.title + ' · Starts ' + data.plan.starts_on +
+    (data.plan.review_on ? ' · Review ' + data.plan.review_on : '') : 'No active plan.';
+  const rows = data.doses.map(dose => {
+    const row = document.createElement('li');
+    row.textContent = dose.medication + ' · ' + new Date(dose.scheduled_at).toLocaleString() + ' · ';
+    if (dose.status) { row.append(dose.status); return row; }
+    const select = document.createElement('select');
+    select.setAttribute('aria-label','Dose status');
+    for (const status of ['taken','delayed','missed']) select.add(new Option(status,status));
+    const save = document.createElement('button'); save.textContent = 'Record dose';
+    save.onclick = async () => {
+      save.disabled = true;
+      try {
+        await write('/doses/' + dose.id + '/status','PUT',{status:select.value});
+        await refresh(); el('message').textContent = 'Dose recorded.';
+      } catch (error) { el('message').textContent = error.message; save.disabled = false; }
+    };
+    row.append(select,' ',save); return row;
+  });
+  el('doses').replaceChildren(...rows);
+  if (!rows.length) el('doses').textContent = 'No doses due.';
+  el('login').hidden = true; el('account').hidden = false;
+}
+el('login').onsubmit = async event => {
+  event.preventDefault();
+  try {
+    const body = new URLSearchParams(new FormData(event.target)); body.set('grant_type','password');
+    const response = await fetch('/api/v1/auth/token',{method:'POST',body});
+    if (!response.ok) throw Error('Sign-in failed. Check your demo credentials.');
+    const data = await response.json(); token = data.access_token;
+    expiry = setTimeout(() => signOut('Session expired. Sign in again.'), data.expires_in * 1000);
+    await refresh(); el('login').reset(); el('message').textContent = '';
+  } catch (error) { signOut(error.message); }
+};
+el('vital').onsubmit = async event => {
+  event.preventDefault(); const button = event.target.querySelector('button'); button.disabled = true;
+  try {
+    await write('/vital-signs','POST',{value:event.target.elements.value.value, measured_at:new Date().toISOString()});
+    event.target.reset(); el('message').textContent = 'Heart rate saved.';
+  } catch (error) { el('message').textContent = error.message; }
+  finally { button.disabled = false; }
+};
+el('logout').onclick = () => signOut();
+</script></html>
