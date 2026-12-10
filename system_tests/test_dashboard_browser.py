@@ -1,3 +1,4 @@
+import json
 import os
 import re
 import subprocess
@@ -23,7 +24,7 @@ PATIENT_LABEL = 'Synthetic System (SYS-1)'
 
 
 @pytest.fixture
-def live_app(tmp_path):
+def live_app(tmp_path, request):
     database_url = f"sqlite:///{(tmp_path / 'careconnect.db').as_posix()}"
     environment = {
         **{key: value for key, value in os.environ.items() if not key.startswith('UVICORN_')},
@@ -40,22 +41,29 @@ def live_app(tmp_path):
         cwd=ROOT, env=environment, check=True, timeout=30,
     )
 
-    # Account provisioning is a setup step. Patient and assignment state come from the live API.
-    engine = make_engine(database_url)
-    try:
-        with Session(engine) as session, session.begin():
-            for role, credentials in [('admin', ADMIN), ('provider', PROVIDER)]:
-                user = AppUser(role=role, is_active=True)
-                session.add(user)
-                session.flush()
-                salt, digest = hash_password(credentials['password'])
-                session.add(PrototypeCredential(
-                    user_id=user.id, username=credentials['username'], password_salt=salt, password_digest=digest,
-                ))
-                if role == 'provider':
-                    provider_id = str(user.id)
-    finally:
-        engine.dispose()
+    if getattr(request, 'param', None) == 'rehearsal':
+        seeded = subprocess.run(
+            [sys.executable, '-m', 'scripts.seed_demo', '--rehearsal'],
+            cwd=ROOT, env=environment, check=True, capture_output=True, text=True,
+        )
+        setup = json.loads(seeded.stdout)
+    else:
+        # Account provisioning is a setup step. Patient and assignment state come from the live API.
+        engine = make_engine(database_url)
+        try:
+            with Session(engine) as session, session.begin():
+                for role, credentials in [('admin', ADMIN), ('provider', PROVIDER)]:
+                    user = AppUser(role=role, is_active=True)
+                    session.add(user)
+                    session.flush()
+                    salt, digest = hash_password(credentials['password'])
+                    session.add(PrototypeCredential(
+                        user_id=user.id, username=credentials['username'], password_salt=salt, password_digest=digest,
+                    ))
+                    if role == 'provider':
+                        setup = str(user.id)
+        finally:
+            engine.dispose()
 
     log_path = tmp_path / 'uvicorn.log'
     with log_path.open('wb') as log:
@@ -76,7 +84,7 @@ def live_app(tmp_path):
                 sleep(0.1)
             else:
                 pytest.fail(f"Live app did not start.\n{log_path.read_text(encoding='utf-8', errors='replace')}")
-            yield match.group(1), provider_id
+            yield match.group(1), setup
         finally:
             if server.poll() is None:
                 server.terminate()
@@ -153,5 +161,55 @@ def test_provider_dashboard_removes_revoked_patient_on_live_refresh(live_app):
             expect(page.get_by_role('button', name='Sign out')).to_be_visible()
             assert navigations == []
             assert tier_requests == []
+        finally:
+            browser.close()
+
+
+@pytest.mark.parametrize('live_app', ['rehearsal'], indirect=True)
+def test_patient_workflow_and_provider_alert(live_app):
+    origin, credentials = live_app
+    with httpx.Client(base_url=origin, trust_env=False) as api, sync_playwright() as playwright:
+        def auth(role):
+            token = api.post('/api/v1/auth/token', data={'grant_type': 'password', **credentials[role]})
+            token.raise_for_status()
+            return {'Authorization': 'Bearer ' + token.json()['access_token']}
+
+        provider, patient = auth('provider'), auth('patient')
+        def cohort():
+            return api.get('/api/v1/providers/cohort-risk', headers=provider).json()
+        cedar_id = api.get('/api/v1/portal/me', headers=patient).json()['patient_id']
+        registry = api.get('/api/v1/patients', headers=provider).json()
+        maple = next(record['id'] for record in registry if record['id'] != cedar_id)
+        reading = {'value': 70, 'measured_at': datetime.now(UTC).isoformat()}
+        assert api.post(f'/api/v1/patients/{maple}/vital-signs', json=reading, headers=patient).status_code == 403
+        assert api.get('/api/v1/providers/cohort-risk', headers=patient).status_code == 403
+        assert api.get('/api/v1/portal/me', headers=provider).status_code == 403
+        plans = f'/api/v1/patients/{cedar_id}/care-plans'
+        payload = {'title': 'Daily check-in', 'starts_on': datetime.now(UTC).date().isoformat()}
+        assert api.post(plans, json=payload, headers=patient).status_code == 403
+        created = api.post(plans, json=payload, headers=provider)
+        assert created.status_code == 201
+        api.put(f"{plans}/{created.json()['id']}/activation", headers=provider).raise_for_status()
+        browser = playwright.chromium.launch()
+        try:
+            page = browser.new_page()
+            page.goto(f'{origin}/portal/')
+            for label in ('Username', 'Password'):
+                page.get_by_label(label).fill(credentials['patient'][label.lower()])
+            page.get_by_role('button', name='Sign in').click()
+            expect(page.locator('#plan')).to_contain_text('Daily check-in')
+            page.get_by_label('Heart rate (bpm)').fill('80')
+            page.get_by_role('button', name='Save reading').click()
+            expect(page.get_by_role('status')).to_have_text('Heart rate saved.')
+            assert not any(row['open_alerts'] for row in cohort()['patients'])
+            page.get_by_label('Dose status').select_option('missed')
+            page.get_by_role('button', name='Record dose').click()
+            expect(page.get_by_role('status')).to_have_text('Dose recorded.')
+            expect(page.get_by_role('button', name='Record dose')).to_have_count(0)
+            rows = cohort()['patients']
+            cedar = next(row for row in rows if str(row['patient_id']) == cedar_id)
+            assert len(cedar['open_alerts']) == 1
+            page.get_by_role('button', name='Sign out').click()
+            expect(page.get_by_role('button', name='Sign in')).to_be_visible()
         finally:
             browser.close()

@@ -165,3 +165,9 @@ class PrototypeCredential(Base):
         CheckConstraint('length(password_salt) = 16', name='ck_prototype_credential_salt'),
         CheckConstraint('length(password_digest) = 32', name='ck_prototype_credential_digest'),
     )
+
+
+class PatientAccount(Base):
+    __tablename__ = 'patient_account'
+    user_id: Mapped[UUID] = mapped_column(ForeignKey('app_user.id', ondelete='RESTRICT'), primary_key=True)
+    patient_id: Mapped[UUID] = mapped_column(ForeignKey('patient.id', ondelete='RESTRICT'), unique=True)

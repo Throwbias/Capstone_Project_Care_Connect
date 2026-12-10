@@ -68,7 +68,7 @@ def record_heart_rate(
 ) -> HeartRateRead:
     with provider_request(
         session, actor_id, patient_id, clock, response,
-        action='vital_sign.create', operation='Vital sign recording',
+        action='vital_sign.create', operation='Vital sign recording', allowed_roles=('provider', 'patient'),
     ) as audit:
         if data.measured_at > audit.created_at:
             deny_provider_request(

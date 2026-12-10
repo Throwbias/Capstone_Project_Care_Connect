@@ -220,7 +220,7 @@ def log_dose(
 ):
     with provider_request(
         session, actor_id, patient_id, clock, response,
-        action='medication.dose.log', operation='Dose logging',
+        action='medication.dose.log', operation='Dose logging', allowed_roles=('provider', 'patient'),
     ) as audit:
         dose = session.scalar(_patient_doses(patient_id).where(MedicationDose.id == dose_id))
         if dose is None:

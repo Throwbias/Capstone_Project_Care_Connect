@@ -1,5 +1,6 @@
 """Populate a disposable, migrated SQLite database with fictional demo data."""
 
+import argparse
 import json
 from datetime import UTC, date, datetime, time, timedelta
 from os import getenv
@@ -16,6 +17,9 @@ from sqlalchemy.orm import Session
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--rehearsal', action='store_true', help='Leave Cedar’s final due dose ready to record and alert unopened.')
+    rehearsal = parser.parse_args().rehearsal
     try:
         url = make_url(getenv('DATABASE_URL', ''))
     except ArgumentError:
@@ -30,7 +34,7 @@ def main() -> None:
     from app.auth import hash_password
     from app.database import engine
     from app.dose_models import AdherenceAlert, MedicationDose
-    from app.models import AppUser, CarePlan, Medication, Patient, PrototypeCredential, ProviderAssignment, VitalSigns
+    from app.models import AppUser, CarePlan, Medication, Patient, PatientAccount, PrototypeCredential, ProviderAssignment, VitalSigns
     from app.plan_versions import CarePlanRevision
 
     chicago = ZoneInfo('America/Chicago')
@@ -53,7 +57,7 @@ def main() -> None:
         ):
             raise SystemExit('Use a fresh migrated SQLite file without patient records or user accounts.')
 
-        for role in ('admin', 'provider'):
+        for role in ('admin', 'provider', 'patient'):
             user = AppUser(role=role, is_active=True)
             session.add(user)
             session.flush()
@@ -64,6 +68,8 @@ def main() -> None:
                 user_id=user.id, username=username, password_salt=salt, password_digest=digest,
             ))
             credentials[role] = {'username': username, 'password': password}
+            if role == 'patient':
+                patient_user_id = user.id
             if role == 'provider':
                 provider_id = user.id
 
@@ -76,6 +82,8 @@ def main() -> None:
             )
             session.add(patient)
             session.flush()
+            if name == 'Cedar':
+                session.add(PatientAccount(user_id=patient_user_id, patient_id=patient.id))
             session.add(ProviderAssignment(provider_id=provider_id, patient_id=patient.id, starts_at=at_noon(21)))
             for days_ago, reading in ((9, comparison), (2, recent)):
                 session.add(VitalSigns(
@@ -96,10 +104,11 @@ def main() -> None:
             session.flush()
             for days_ago in range(1, 8):
                 due = at_noon(days_ago)
+                pending = rehearsal and name == 'Cedar' and days_ago == 1
                 session.add(MedicationDose(
-                    medication_id=medication.id, scheduled_at=due, status=dose_status, recorded_at=due,
+                    medication_id=medication.id, scheduled_at=due, status=None if pending else dose_status, recorded_at=None if pending else due,
                 ))
-            if dose_status == 'missed':
+            if dose_status == 'missed' and not rehearsal:
                 session.add(AdherenceAlert(
                     patient_id=patient.id, streak_started_on=today - timedelta(days=7),
                     streak_through_on=today - timedelta(days=1), threshold_percent=80,
